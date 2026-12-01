@@ -41,15 +41,14 @@ int? _recover(
 class ScrollStitcher {
   ScrollStitcher({this.horizontal = false});
   final bool horizontal;
-  // Warn above 1.8 viewports/second; speed alone does not pause capture.
-  static const maxViewportRate = 1.8;
+  // This scale controls the display only. Stitching depends on verified overlap.
+  static const _meterViewportRate = 2.5;
+  static const _missesBeforePause = 3;
+  static const scrollingMessage = '在选区内滚动，支持反向滚动';
 
-  /// Same center reference used by the in-frame pause marker. A reliable match
-  /// can correct a fast step while this point is still visible in the viewport.
-  static bool referenceVisible(int delta, int length) =>
-      length > 0 && delta.abs() <= length / 2;
   final Stopwatch _clock = Stopwatch()..start();
-  Duration? _acceptedAt;
+  Duration? _acceptedAt, _rateAt;
+  int _missedFrames = 0;
   bool paused = false;
   int? pausedPosition, observedPosition;
   double? get pauseMarkerFraction {
@@ -77,31 +76,52 @@ class ScrollStitcher {
     if (_anchors.length > 48) _anchors.removeAt(1);
   }
 
-  static const pausedMessage = '滚动过快，已暂停。请滚回已采集区域，进入恢复范围后自动继续';
+  int? _knownDisplacement(Uint8List pixels, int length) {
+    if (listEquals(_previous, pixels)) return 0;
+    int? delta;
+    for (final (anchorPosition, anchorPixels) in _anchors) {
+      if (!listEquals(anchorPixels, pixels)) continue;
+      final distance = anchorPosition - position;
+      if (delta != null || distance.abs() > length * .7) return null;
+      delta = distance;
+    }
+    return delta;
+  }
+
+  static const pausedMessage = '画面暂未对齐。请滚回已采集区域，恢复对齐后自动继续';
 
   void pause() {
     if (!paused) pausedPosition = position;
     paused = true;
-    rateLevel = 1;
     status = pausedMessage;
+  }
+
+  void _updateRate(Duration now, {double measuredRate = 0}) {
+    final seconds = (now - (_rateAt ?? now)).inMicroseconds / 1000000;
+    if (seconds <= 0) return;
+    _rateAt = now;
+    final sample = measuredRate.clamp(0, _meterViewportRate);
+    final weight = 1 - math.exp(-seconds / .22);
+    rateLevel += (sample / _meterViewportRate - rateLevel) * weight;
+    if (rateLevel < .015) rateLevel = 0;
   }
 
   Uint8List? _previous;
   int width = 0, height = 0, position = 0, start = 0, end = 0;
   ui.Image? image, preview;
-  int _previewTravel = 0;
+  int _previewGrowth = 0;
   bool _previewDirty = false, _disposed = false;
   int _previewRequest = 0;
 
   /// Capture continues at full cadence; only publish a thumbnail after one
-  /// viewport of travel, or when the UI's 300ms idle debounce expires.
+  /// viewport of new content, or when the UI's 300ms idle debounce expires.
   Future<void> refreshPreview({bool force = false}) async {
     final source = image;
     final length = horizontal ? width : height;
     if (_disposed ||
         source == null ||
         !_previewDirty ||
-        (!force && preview != null && _previewTravel < length)) {
+        (!force && preview != null && _previewGrowth < length)) {
       return;
     }
     final request = ++_previewRequest;
@@ -128,7 +148,7 @@ class ScrollStitcher {
       // A concurrent capture may already contain newer pixels; keep it dirty.
       if (identical(image, source)) {
         _previewDirty = false;
-        _previewTravel = 0;
+        _previewGrowth = 0;
       }
     } finally {
       picture.dispose();
@@ -136,7 +156,7 @@ class ScrollStitcher {
     }
   }
 
-  String status = '在选区内缓慢滚动，支持反向滚动';
+  String status = scrollingMessage;
 
   static int? displacement(
     Uint8List a,
@@ -210,7 +230,11 @@ class ScrollStitcher {
     return offset;
   }
 
-  Future<bool> add(ui.Image frame, {Duration? capturedAt}) async {
+  Future<bool> add(
+    ui.Image frame, {
+    Duration? capturedAt,
+    bool updatePreview = true,
+  }) async {
     final now = capturedAt ?? _clock.elapsed;
     if (frame.width * frame.height > 40000000 ||
         frame.width > 30000 ||
@@ -244,6 +268,7 @@ class ScrollStitcher {
       start = position = 0;
       end = length;
       _acceptedAt = now;
+      _rateAt = now;
     } else {
       if (frame.width != width || frame.height != height) {
         status = '屏幕尺寸已变化，请重新开始';
@@ -251,6 +276,7 @@ class ScrollStitcher {
       }
       int delta;
       if (paused) {
+        _updateRate(now);
         final recovered = await compute(_recover, (
           _anchors,
           pixels,
@@ -289,41 +315,49 @@ class ScrollStitcher {
         delta = recovered - position;
         paused = false;
         rateLevel = 0;
+        _rateAt = now;
+        _missedFrames = 0;
       } else {
-        final registered = await compute(_register, (
-          _previous!,
-          pixels,
-          matchWidth,
-          matchHeight,
-          horizontal,
-        ));
+        final registered =
+            _knownDisplacement(pixels, length) ??
+            await compute(_register, (
+              _previous!,
+              pixels,
+              matchWidth,
+              matchHeight,
+              horizontal,
+            ));
         if (registered == null) {
           observedPosition = null;
-          pause();
-          status = '未找到可靠重叠，已暂停。请滚回已采集区域以恢复对齐';
+          _updateRate(now);
+          if (++_missedFrames >= _missesBeforePause) {
+            pause();
+          } else {
+            status = '正在重新对齐画面…';
+          }
           return false;
         }
+        _missedFrames = 0;
         delta = registered;
         observedPosition = position + delta;
         final elapsed = now - (_acceptedAt ?? now);
         final fraction = delta.abs() / length;
-        final seconds = math.max(.001, elapsed.inMicroseconds / 1000000);
-        rateLevel = (fraction / seconds / maxViewportRate).clamp(0, 1);
-        if (!referenceVisible(delta, length)) {
-          pause();
+        final seconds = math.max(.12, elapsed.inMicroseconds / 1000000);
+        final measuredRate = fraction / seconds;
+        _updateRate(now, measuredRate: measuredRate);
+        if (delta == 0) {
+          // Near-identical frames can hide a tiny move. Keep the reference
+          // until cumulative movement becomes large enough to register.
+          status = scrollingMessage;
           return false;
         }
-        // Speed controls the warning meter, not acceptance. Registration has
-        // already measured the actual shift, so keep correcting visible content.
       }
       _acceptedAt = now;
       nextPosition += delta;
-      status = rateLevel >= 1 ? '滚动较快，正在修正对齐，可适当减速' : '在选区内缓慢滚动，支持反向滚动';
+      status = scrollingMessage;
       if (nextPosition >= start && nextPosition + length <= end) {
-        _previewTravel += (nextPosition - position).abs();
         position = nextPosition;
         _previous = pixels;
-        await refreshPreview();
         remember(pixels, length);
         return false;
       }
@@ -339,7 +373,18 @@ class ScrollStitcher {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     final paint = ui.Paint();
-    // Paint the new viewport first, preserving previously collected content.
+    // A matched viewport can extend only one edge of the collected image.
+    // Exclude the overlap before drawing it.
+    canvas.save();
+    if (image != null) {
+      final edge = nextStart < start ? 0.0 : (end - nextStart).toDouble();
+      final growth = nextStart < start ? start - nextStart : nextEnd - end;
+      canvas.clipRect(
+        horizontal
+            ? ui.Rect.fromLTWH(edge, 0, growth.toDouble(), outH.toDouble())
+            : ui.Rect.fromLTWH(0, edge, outW.toDouble(), growth.toDouble()),
+      );
+    }
     canvas.drawImage(
       frame,
       horizontal
@@ -347,6 +392,7 @@ class ScrollStitcher {
           : ui.Offset(0, (nextPosition - nextStart).toDouble()),
       paint,
     );
+    canvas.restore();
     if (image != null) {
       canvas.drawImage(
         image!,
@@ -367,14 +413,14 @@ class ScrollStitcher {
     picture.dispose();
     image?.dispose();
     image = next;
-    _previewTravel += (nextPosition - position).abs();
+    _previewGrowth += (start - nextStart) + (nextEnd - end);
     _previewDirty = true;
     _previous = pixels;
     position = nextPosition;
     start = nextStart;
     end = nextEnd;
     remember(pixels, length);
-    await refreshPreview();
+    if (updatePreview) await refreshPreview();
     return true;
   }
 

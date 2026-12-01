@@ -29,12 +29,35 @@ class _ScrollCaptureState extends State<ScrollCapture> {
   Future<void>? runner, finalization;
   String? error;
   Timer? previewIdle;
+  final captureClock = Stopwatch()..start();
+  Future<void>? previewRefresh;
+
+  Future<void> refreshPreview(
+    ScrollStitcher target,
+    int request, {
+    bool force = false,
+  }) async {
+    if (force) await previewRefresh?.catchError((Object _) {});
+    if (!mounted || request != epoch || previewRefresh != null) return;
+    final previous = target.preview;
+    final pending = target.refreshPreview(force: force);
+    previewRefresh = pending;
+    try {
+      await pending;
+      if (mounted && request == epoch && target.preview != previous) {
+        setState(() {});
+      }
+    } catch (e) {
+      if (mounted && request == epoch) setState(() => error = '预览更新失败：$e');
+    } finally {
+      previewRefresh = null;
+    }
+  }
+
   void scheduleIdlePreview(ScrollStitcher target, int request) {
     previewIdle?.cancel();
     previewIdle = Timer(const Duration(milliseconds: 300), () async {
-      if (!mounted || request != epoch) return;
-      await target.refreshPreview(force: true);
-      if (mounted && request == epoch) setState(() {});
+      await refreshPreview(target, request, force: true);
     });
   }
 
@@ -45,6 +68,7 @@ class _ScrollCaptureState extends State<ScrollCapture> {
   }
 
   Future<void> collect() async {
+    (bool, double?) marker = (false, null);
     while (mounted && !stopped) {
       final cycle = Stopwatch()..start();
       final request = epoch;
@@ -52,24 +76,32 @@ class _ScrollCaptureState extends State<ScrollCapture> {
       ui.Image? frame;
       try {
         final bytes = await widget.controller.bridge.scrollCaptureFrame();
+        final capturedAt = captureClock.elapsed;
         if (!mounted) return;
         final codec = await ui.instantiateImageCodec(bytes);
         frame = (await codec.getNextFrame()).image;
         codec.dispose();
         if (request == epoch) {
-          final previousPosition = target.position;
-          await target.add(frame);
-          if (target.position != previousPosition) {
+          final added = await target.add(
+            frame,
+            capturedAt: capturedAt,
+            updatePreview: false,
+          );
+          if (!mounted || request != epoch) continue;
+          setState(() => error = null);
+          if (added) {
             scheduleIdlePreview(target, request);
+            unawaited(refreshPreview(target, request));
           }
-          if (mounted && request == epoch) {
+          final nextMarker = (target.paused, target.pauseMarkerFraction);
+          if (marker != nextMarker) {
             await widget.controller.bridge.updateScrollCaptureMarker(
-              paused: target.paused,
+              paused: nextMarker.$1,
               horizontal: target.horizontal,
-              fraction: target.pauseMarkerFraction,
+              fraction: nextMarker.$2,
             );
+            marker = nextMarker;
           }
-          if (mounted && request == epoch) setState(() => error = null);
         }
       } catch (e) {
         if (mounted) setState(() => error = '采集失败：$e');
@@ -77,7 +109,7 @@ class _ScrollCaptureState extends State<ScrollCapture> {
         frame?.dispose();
       }
       // Target start-to-start cadence rather than adding latency after processing.
-      final period = stitcher.paused ? 280 : 200;
+      final period = stitcher.paused ? 240 : 140;
       final delay = (period - cycle.elapsedMilliseconds).clamp(40, period);
       await Future<void>.delayed(Duration(milliseconds: delay));
     }
@@ -129,7 +161,7 @@ class _ScrollCaptureState extends State<ScrollCapture> {
         final frame = (await codec.getNextFrame()).image;
         codec.dispose();
         try {
-          if (mounted) await stitcher.add(frame);
+          if (mounted) await stitcher.add(frame, updatePreview: false);
         } finally {
           frame.dispose();
         }
@@ -276,6 +308,9 @@ class _ScrollCaptureState extends State<ScrollCapture> {
             ScrollRateIndicator(
               level: stitcher.rateLevel,
               paused: stitcher.paused,
+              position: stitcher.image == null
+                  ? null
+                  : stitcher.position - stitcher.start,
             ),
             const SizedBox(height: 8),
             Text(
@@ -316,26 +351,25 @@ class ScrollRateIndicator extends StatelessWidget {
     super.key,
     required this.level,
     required this.paused,
+    this.position,
   });
   final double level;
   final bool paused;
+  final int? position;
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final warning = paused || level >= .7;
-    final color = warning ? cs.error : cs.primary;
-    final label = paused
-        ? '滚动过快 · 已暂停'
-        : (level >= 1 ? '滚动较快 · 正在修正' : (warning ? '滚动较快 · 请减速' : '滚动速率 · 安全'));
+    final color = paused ? cs.error : cs.primary;
+    final label = paused ? '对齐已暂停' : '滚动速率';
     return Semantics(
       liveRegion: paused,
       label: label,
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: warning ? cs.errorContainer : cs.surfaceContainerHigh,
+          color: paused ? cs.errorContainer : cs.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(AppStyle.controlRadius),
-          border: Border.all(color: warning ? cs.error : cs.outlineVariant),
+          border: Border.all(color: paused ? cs.error : cs.outlineVariant),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -343,11 +377,11 @@ class ScrollRateIndicator extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  warning
+                  paused
                       ? Icons.warning_amber_rounded
                       : CupertinoIcons.speedometer,
                   size: 18,
-                  color: warning ? cs.onErrorContainer : cs.onSurface,
+                  color: paused ? cs.onErrorContainer : cs.onSurface,
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -356,18 +390,16 @@ class ScrollRateIndicator extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: warning ? cs.onErrorContainer : cs.onSurface,
+                      color: paused ? cs.onErrorContainer : cs.onSurface,
                     ),
                   ),
                 ),
                 Text(
-                  paused
-                      ? '已暂停'
-                      : (level >= 1 ? '修正中' : (warning ? '请减速' : '安全')),
+                  paused ? '已暂停' : '正常',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: warning ? cs.onErrorContainer : cs.onSurface,
+                    color: paused ? cs.onErrorContainer : cs.onSurface,
                   ),
                 ),
               ],
@@ -376,14 +408,14 @@ class ScrollRateIndicator extends StatelessWidget {
             ClipRRect(
               borderRadius: BorderRadius.circular(5),
               child: TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0, end: paused ? 1 : level.clamp(0, 1)),
+                tween: Tween(begin: 0, end: level.clamp(0, 1)),
                 duration: AppStyle.motion(context, 180),
                 curve: Curves.easeOutCubic,
                 builder: (context, value, _) => LinearProgressIndicator(
                   minHeight: 10,
                   value: value,
                   color: color,
-                  backgroundColor: warning
+                  backgroundColor: paused
                       ? cs.surface
                       : cs.surfaceContainerHighest,
                 ),
@@ -391,11 +423,15 @@ class ScrollRateIndicator extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              paused ? '回到已采集区域后自动继续' : '过快先修正 · 位置移出取景框才暂停',
+              paused
+                  ? '回到已采集区域后自动继续'
+                  : position == null
+                  ? '保持相邻画面有重叠'
+                  : '当前位置 · $position px',
               style: TextStyle(
                 fontSize: 11,
                 height: 1.4,
-                color: warning ? cs.onErrorContainer : cs.onSurfaceVariant,
+                color: paused ? cs.onErrorContainer : cs.onSurfaceVariant,
               ),
             ),
           ],

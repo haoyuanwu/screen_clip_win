@@ -95,7 +95,7 @@ void main() {
       expect(find.text('纵向'), findsOneWidget);
       expect(find.text('横向'), findsOneWidget);
       expect(find.text('滚动速率'), findsOneWidget);
-      expect(find.text('安全'), findsOneWidget);
+      expect(find.text('正常'), findsOneWidget);
       expect(
         tester.getRect(find.byType(ScrollRateIndicator)).top,
         greaterThan(tester.getRect(find.byType(RawImage)).bottom),
@@ -200,7 +200,7 @@ void main() {
         home: Center(
           child: SizedBox(
             width: 240,
-            child: ScrollRateIndicator(level: 1, paused: true),
+            child: ScrollRateIndicator(level: .25, paused: true),
           ),
         ),
       ),
@@ -210,7 +210,7 @@ void main() {
         .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
         .value!;
     expect(midway, greaterThan(0));
-    expect(midway, lessThan(1));
+    expect(midway, lessThan(.25));
     await tester.pumpAndSettle();
     expect(find.text('已暂停'), findsOneWidget);
     expect(find.text('回到已采集区域后自动继续'), findsOneWidget);
@@ -218,7 +218,25 @@ void main() {
       tester
           .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
           .value,
-      1,
+      .25,
     );
+  });
+
+  testWidgets('full speed meter still shows normal while aligned', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 240,
+            child: ScrollRateIndicator(level: 1, paused: false, position: 70),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('正常'), findsOneWidget);
+    expect(find.text('当前位置 · 70 px'), findsOneWidget);
   });
 }

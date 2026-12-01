@@ -111,52 +111,35 @@ void main() {
       reset.dispose();
     },
   );
-  test(
-    'out-of-frame reference pauses until a collected viewport is recovered',
-    () async {
-      final s = ScrollStitcher();
-      Future<void> feed(int y, int ms) async {
-        final f = await image(40, y);
-        await s.add(f, capturedAt: Duration(milliseconds: ms));
-        f.dispose();
-      }
-
-      await feed(80, 0);
-      await feed(90, 1000);
-      final accepted = s.image;
-      await feed(160, 1100);
-      expect(s.paused, isTrue);
-      expect(s.image, same(accepted));
-      expect(s.position, 10);
-      expect(s.pausedPosition, 10);
-      expect(s.pauseMarkerFraction, closeTo(.5 - 70 / h, .001));
-      await feed(
-        160,
-        3000,
-      ); // Slowing down away from the anchor is insufficient.
-      expect(s.paused, isTrue);
-      expect(s.image, same(accepted));
-      await feed(90, 4000);
+  test('reliable overlap stitches even during a large fast step', () async {
+    final s = ScrollStitcher();
+    for (final (y, ms) in [(80, 0), (150, 100), (81, 200)]) {
+      final f = await image(40, y);
+      await s.add(f, capturedAt: Duration(milliseconds: ms));
+      f.dispose();
       expect(s.paused, isFalse);
-      expect(s.pauseMarkerFraction, isNull);
-      await feed(90, 4300);
-      expect(s.paused, isFalse);
-      await feed(110, 5300);
-      expect(s.position, 30);
-      expect(s.image!.height, h + 30);
-      s.dispose();
-    },
-  );
+    }
+    expect(s.position, 1);
+    expect(s.image!.height, h + 70);
+    s.dispose();
+  });
   test(
     'missing overlap pauses and does not poison the registration anchor',
     () async {
       final s = ScrollStitcher(horizontal: true);
-      for (final (x, ms) in [(40, 0), (200, 500), (40, 1000), (40, 1300)]) {
+      for (final (x, ms) in [
+        (40, 0),
+        (200, 160),
+        (200, 320),
+        (200, 480),
+        (40, 640),
+        (40, 800),
+      ]) {
         final f = await image(x, 40);
         await s.add(f, capturedAt: Duration(milliseconds: ms));
         f.dispose();
         if (x == 200) {
-          expect(s.paused, isTrue);
+          expect(s.paused, ms == 480);
           expect(s.position, 0);
         }
       }
@@ -165,6 +148,32 @@ void main() {
       s.dispose();
     },
   );
+  test('a brief mismatch followed by slow scrolling keeps stitching', () async {
+    final s = ScrollStitcher();
+    for (final (y, ms) in [(40, 0), (220, 160), (48, 320), (56, 480)]) {
+      final f = await image(40, y);
+      await s.add(f, capturedAt: Duration(milliseconds: ms));
+      f.dispose();
+      expect(s.paused, isFalse);
+      expect(s.rateLevel, lessThan(.25));
+    }
+    expect(s.position, 16);
+    expect(s.image!.height, h + 16);
+    s.dispose();
+  });
+
+  test('a larger reliable step at a low rate remains stitchable', () async {
+    final s = ScrollStitcher();
+    for (final (y, ms) in [(40, 0), (110, 500)]) {
+      final f = await image(40, y);
+      await s.add(f, capturedAt: Duration(milliseconds: ms));
+      f.dispose();
+    }
+    expect(s.paused, isFalse);
+    expect(s.position, 70);
+    expect(s.image!.height, h + 70);
+    s.dispose();
+  });
   test(
     'preview texture stays bounded while export keeps full resolution',
     () async {
@@ -241,12 +250,13 @@ void main() {
     for (final horizontal in [false, true]) {
       final s = ScrollStitcher(horizontal: horizontal);
       final step = horizontal ? 30 : 40;
+      var tick = 0;
       Future<void> feed(int index) async {
         final f = await image(
           horizontal ? 40 + index * step : 40,
           horizontal ? 40 : 40 + index * step,
         );
-        await s.add(f, capturedAt: Duration(seconds: index));
+        await s.add(f, capturedAt: Duration(seconds: tick++));
         f.dispose();
       }
 
@@ -264,6 +274,13 @@ void main() {
       final full = s.preview;
       await feed(4);
       expect(s.preview, same(full));
+      final collected = s.image;
+      for (final index in [3, 2, 1, 0, 1, 2, 3, 4]) {
+        await feed(index);
+        expect(s.position, index * step);
+        expect(s.image, same(collected));
+        expect(s.preview, same(full));
+      }
       await s.refreshPreview(force: true);
       expect(s.preview, isNot(same(full)));
       expect(s.preview!.width, s.image!.width);
@@ -271,39 +288,43 @@ void main() {
       s.dispose();
     }
   });
-  test(
-    'fast steps correct alignment while the reference remains in the frame',
-    () async {
-      for (final horizontal in [false, true]) {
-        for (final sign in [-1, 1]) {
-          final s = ScrollStitcher(horizontal: horizontal);
-          final step = sign * (horizontal ? 35 : 50);
-          final first = await image(100, 100);
-          await s.add(first, capturedAt: Duration.zero);
-          first.dispose();
+  test('repeated movement updates the meter and idle clears it', () async {
+    for (final horizontal in [false, true]) {
+      for (final sign in [-1, 1]) {
+        final s = ScrollStitcher(horizontal: horizontal);
+        final step = sign * (horizontal ? 35 : 50);
+        final origin = sign < 0 ? 160 : 100;
+        final first = await image(
+          horizontal ? origin : 100,
+          horizontal ? 100 : origin,
+        );
+        await s.add(first, capturedAt: Duration.zero);
+        first.dispose();
+        for (var i = 1; i <= 3; i++) {
           final next = await image(
-            horizontal ? 100 + step : 100,
-            horizontal ? 100 : 100 + step,
+            horizontal ? origin + i * step : 100,
+            horizontal ? 100 : origin + i * step,
           );
-          await s.add(next, capturedAt: const Duration(milliseconds: 50));
+          await s.add(next, capturedAt: Duration(milliseconds: i * 170));
           next.dispose();
-          expect(s.rateLevel, 1);
-          expect(s.paused, isFalse);
-          expect(s.position, step);
-          expect(
-            horizontal ? s.image!.width : s.image!.height,
-            (horizontal ? w : h) + step.abs(),
-          );
-          expect(s.status, contains('修正对齐'));
-          s.dispose();
         }
+        expect(s.rateLevel, greaterThan(.8));
+        expect(s.paused, isFalse);
+        expect(s.position, 3 * step);
+        expect(
+          horizontal ? s.image!.width : s.image!.height,
+          (horizontal ? w : h) + 3 * step.abs(),
+        );
+        expect(s.status, ScrollStitcher.scrollingMessage);
+        final still = await image(
+          horizontal ? origin + 3 * step : 100,
+          horizontal ? 100 : origin + 3 * step,
+        );
+        await s.add(still, capturedAt: const Duration(seconds: 2));
+        still.dispose();
+        expect(s.rateLevel, 0);
+        s.dispose();
       }
-    },
-  );
-  test('reference visibility includes both viewport edges', () {
-    expect(ScrollStitcher.referenceVisible(60, 120), isTrue);
-    expect(ScrollStitcher.referenceVisible(-60, 120), isTrue);
-    expect(ScrollStitcher.referenceVisible(61, 120), isFalse);
-    expect(ScrollStitcher.referenceVisible(-61, 120), isFalse);
+    }
   });
 }

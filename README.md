@@ -2,7 +2,7 @@
 
 一款轻巧的常驻截图工具。没有主页，也不保存截图历史；框选、标注、复制，在同一个截图界面里完成。
 
-[下载 macOS Apple Silicon](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.3.0/DingGe-1.3.0-macOS-arm64.dmg) · [历史 macOS Intel 1.1.4](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.1.4/ScreenClip-1.1.4-macOS-x64.dmg) · [下载 Windows 安装版](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.1.1/ScreenClip-1.1.1-Windows-x64-Setup.exe) · [下载便携版](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.1.1/ScreenClip-1.1.1-Windows-x64-Portable.zip) · [查看发布版本](https://github.com/haoyuanwu/screen_clip_win/releases)
+[下载 macOS Apple Silicon](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.3.1/DingGe-1.3.1-macOS-arm64.dmg) · [历史 macOS Intel 1.1.4](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.1.4/ScreenClip-1.1.4-macOS-x64.dmg) · [下载 Windows 安装版](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.1.1/ScreenClip-1.1.1-Windows-x64-Setup.exe) · [下载便携版](https://github.com/haoyuanwu/screen_clip_win/releases/download/v1.1.1/ScreenClip-1.1.1-Windows-x64-Portable.zip) · [查看发布版本](https://github.com/haoyuanwu/screen_clip_win/releases)
 
 ## 截图，只需几步
 
@@ -16,7 +16,7 @@
 
 - **屏幕录制（macOS）**：先框选范围，在截图选区工具栏点击「录屏」展开二级设置，支持立即开始、3／5／10 秒延迟、MP4／MOV 和 30／60／120 fps 目标帧率。首次启动时确认保存位置（默认选中桌面，可在偏好设置更改），仅录制框选区域的画面与光标，不含声音，录制控制窗口不进入视频；点击菜单栏停止按钮即可保存，并在 Finder 中定位文件。实际帧率取决于显示器与编码性能。
 
-- **长截图**：框选后开启，默认纵向，可切换横向；支持反复滚动拼接与去重、实时预览、速率警戒条和暂停位置标记。快速滚动时优先修正对齐，参考位置移出取景框或无法可靠匹配时暂停，滚回已采集区域自动恢复。连续滚动按选区尺寸刷新预览，停稳 300 毫秒补齐。取消会退出本次截图。
+- **长截图**：框选后开启，默认纵向，可切换横向；支持反复滚动拼接与去重、实时预览、滚动速率条和暂停位置标记。速率按画面实际位移平滑计算，采集位置与尺寸随采样更新。画面仍能可靠对齐时继续拼接，持续失配时暂停，滚回已采集区域自动恢复。长图预览按选区尺寸刷新，停稳约 300 毫秒补齐。取消会退出本次截图。
 
 - **图形标注**：方框、圆形和椭圆须拖动创建，忽略单击和微小误触；共用颜色与粗细设置，支持撤销／重做。截图选区始终为矩形。
 - **自适应工具栏**：宽度随内容调整，窄屏自动换行，始终保持在当前显示器内。
@@ -98,6 +98,6 @@ Windows 安装脚本为 `packaging/windows.iss`，使用 Inno Setup 编译。分
 
 在 Mac 上可执行 `flutter run -d macos` 或 `FLUTTER_MACOS_ARM64_ONLY=true flutter build macos --release`。本地使用 `tools/package_macos.sh VERSION` 打包，每次验证通过后覆盖 `dist/DingGe-macOS-arm64.dmg` 和校验文件。正式发布使用 `tools/package_macos.sh VERSION --release` 生成带版本号的 Apple Silicon 安装包。
 
-详细说明：[产品设计](docs/product-design.md)、[设计系统](design-system/screenclip/MASTER.md)、[发布说明](docs/releases/1.3.0.md)。
+详细说明：[产品设计](docs/product-design.md)、[设计系统](design-system/screenclip/MASTER.md)、[发布说明](docs/releases/1.3.1.md)。
 
 本地中英翻译的准备、构建和双平台验收见 [Argos 本地翻译](docs/argos-local-translation.md)。
